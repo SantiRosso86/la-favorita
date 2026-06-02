@@ -458,6 +458,105 @@
   }
 
 </style>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/11.8.1/firebase-app.js";
+  import { getFirestore, doc, setDoc, getDoc, collection, getDocs, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.8.1/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyB4iZT8jXwhrXOAJ7cEIfF8awk8Unl0ZI0",
+    authDomain: "la-favorita-9ef78.firebaseapp.com",
+    projectId: "la-favorita-9ef78",
+    storageBucket: "la-favorita-9ef78.firebasestorage.app",
+    messagingSenderId: "605496284030",
+    appId: "1:605496284030:web:7e4ad23bc8221e7e30992f"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  // ── EXPOSE DB FUNCTIONS TO GLOBAL SCOPE ──
+  window.db = db;
+  window.fsDoc = doc;
+  window.fsSetDoc = setDoc;
+  window.fsGetDoc = getDoc;
+  window.fsCollection = collection;
+  window.fsGetDocs = getDocs;
+  window.fsDeleteDoc = deleteDoc;
+  window.fsOnSnapshot = onSnapshot;
+
+  // ── LOAD DATA FROM FIRESTORE ON START ──
+  window.loadFromFirestore = async function() {
+    try {
+      // Load products
+      const prodSnap = await getDocs(collection(db, "products"));
+      if (!prodSnap.empty) {
+        state.products = [];
+        prodSnap.forEach(d => state.products.push({...d.data(), id: d.data().id || d.id}));
+        // Fix nextId
+        const maxId = state.products.reduce((m, p) => Math.max(m, p.id||0), 0);
+        state.nextId = maxId + 1;
+      }
+      // Load sales
+      const salesSnap = await getDocs(collection(db, "sales"));
+      if (!salesSnap.empty) {
+        state.sales = [];
+        salesSnap.forEach(d => state.sales.push(d.data()));
+        state.sales.sort((a,b) => new Date(b.date) - new Date(a.date));
+      }
+      // Load config
+      const cfgSnap = await getDoc(doc(db, "config", "main"));
+      if (cfgSnap.exists()) {
+        state.config = {...state.config, ...cfgSnap.data()};
+      }
+      console.log("Firestore: datos cargados ✓");
+      window.firestoreReady = true;
+      // Re-render after load
+      renderProducts();
+      renderCatFilter();
+    } catch(e) {
+      console.error("Error cargando Firestore:", e);
+      window.firestoreReady = false;
+    }
+  };
+
+  // ── SAVE PRODUCT ──
+  window.saveProductFS = async function(product) {
+    try {
+      await setDoc(doc(db, "products", String(product.id)), product);
+    } catch(e) { console.error("Error guardando producto:", e); }
+  };
+
+  // ── DELETE PRODUCT ──
+  window.deleteProductFS = async function(id) {
+    try {
+      await deleteDoc(doc(db, "products", String(id)));
+    } catch(e) { console.error("Error eliminando producto:", e); }
+  };
+
+  // ── SAVE SALE ──
+  window.saveSaleFS = async function(sale) {
+    try {
+      await setDoc(doc(db, "sales", String(sale.id)), sale);
+    } catch(e) { console.error("Error guardando venta:", e); }
+  };
+
+  // ── SAVE CONFIG ──
+  window.saveConfigFS = async function(config) {
+    try {
+      await setDoc(doc(db, "config", "main"), config);
+    } catch(e) { console.error("Error guardando config:", e); }
+  };
+
+  // Wait for app to load then pull data
+  window.addEventListener('load', () => {
+    setTimeout(() => {
+      if (typeof state !== 'undefined') {
+        loadFromFirestore();
+      }
+    }, 500);
+  });
+</script>
+
 </head>
 <body>
 
@@ -966,6 +1065,26 @@ function save() {
   }
 }
 
+function saveProduct(p) {
+  save();
+  if (window.saveProductFS) saveProductFS(p);
+}
+
+function deleteProd(id) {
+  save();
+  if (window.deleteProductFS) deleteProductFS(id);
+}
+
+function saveSale(s) {
+  save();
+  if (window.saveSaleFS) saveSaleFS(s);
+}
+
+function saveConfig() {
+  save();
+  if (window.saveConfigFS) saveConfigFS(state.config);
+}
+
 function load() {
   try {
     const s = localStorage.getItem('pventa_v3');
@@ -1189,7 +1308,12 @@ function guardarProductoInline() {
   // limpiar form
   ['fp-nombre','fp-precio','fp-costo','fp-stock','fp-minstock','fp-cat','fp-emoji'].forEach(id => document.getElementById(id).value = '');
   actualizarMargenInline();
-  save(); renderCatProdTable(); renderProducts(); renderCatFilter(); renderStock();
+  const savedP = editingInlineId
+    ? state.products.find(x => x.id === editingInlineId)
+    : state.products[state.products.length-1];
+  if (savedP) saveProduct(savedP);
+  else save();
+  renderCatProdTable(); renderProducts(); renderCatFilter(); renderStock();
 }
 
 function editarProductoInline(id) {
@@ -1258,7 +1382,7 @@ function eliminarProductoTabla(id) {
   if (!p || !confirm(`¿Eliminar "${p.name}"?`)) return;
   state.products = state.products.filter(x => x.id !== id);
   if (editingInlineId === id) cancelarEdicionInline();
-  save(); renderCatProdTable(); renderProducts(); renderCatFilter(); renderStock();
+  deleteProd(id); renderCatProdTable(); renderProducts(); renderCatFilter(); renderStock();
   showToast('Producto eliminado');
 }
 
@@ -1414,8 +1538,15 @@ function confirmarVenta() {
     usuarioEmoji: currentUser ? currentUser.emoji : '👤',
   };
   state.sales.unshift(sale);
-  items.forEach(i => { const p = state.products.find(x => x.id===i.id); if (p) p.stock -= i.qty; });
-  cart = {}; save(); renderCart(); renderProducts();
+  items.forEach(i => {
+    const p = state.products.find(x => x.id===i.id);
+    if (p) {
+      p.stock -= i.qty;
+      saveProduct(p);
+    }
+  });
+  saveSale(sale);
+  cart = {}; renderCart(); renderProducts();
   showToast(`✓ Venta registrada · ${fmt(total)} · ${mp}`);
 }
 
@@ -1680,7 +1811,7 @@ function loadConfig() {
 function guardarConfig() {
   state.config.recargoTarjeta = parseFloat(document.getElementById('cfg-tarjeta').value) || 0;
   state.config.recargoTransferencia = parseFloat(document.getElementById('cfg-transferencia').value) || 0;
-  save(); renderCart();
+  saveConfig(); renderCart();
 }
 
 function renderCfgUsuarios() {
